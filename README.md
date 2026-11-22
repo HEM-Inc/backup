@@ -1,5 +1,7 @@
 # backup
 
+[![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/HEM-Inc/backup)
+
 A single Docker/Podman image providing six backup strategies. Pull once, reuse across any service by mounting a volume and setting env vars. No Docker socket required — compatible with both Docker and Podman (including rootless).
 
 Published to GHCR as [`ghcr.io/hem-inc/backup`](https://github.com/HEM-Inc/backup/pkgs/container/backup). See [Versioning](#versioning) for tags.
