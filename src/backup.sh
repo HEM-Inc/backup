@@ -1,6 +1,13 @@
 #!/bin/sh
 set -e
 
+# `docker exec` runs as root. Switch to the user the schedule runs as, so a manual run that works proves
+# the scheduled one can too.
+RUN_AS="${BACKUP_USER:-backup}"
+if [ "$(id -u)" = 0 ] && [ "$RUN_AS" != root ]; then
+    exec gosu "$RUN_AS" "$0" "$@"
+fi
+
 BACKUP_MODE="${BACKUP_MODE:-tar}"
 
 case "$BACKUP_MODE" in

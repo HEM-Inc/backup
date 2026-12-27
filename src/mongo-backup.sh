@@ -22,9 +22,15 @@ until nc -z "$MONGO_HOST" "$MONGO_PORT" 2>/dev/null; do
 done
 
 DEST="${ARCHIVE}/daily/${PREFIX}_$(date +%Y%m%d).archive.gz"
+# Written under a hidden name and renamed only on success, so a failed run never leaves a file that looks
+# like a backup, and never replaces an earlier good one from the same day.
+TMP="${ARCHIVE}/daily/.${PREFIX}.partial"
+CONFIG_FILE=
+trap 'rm -f "$CONFIG_FILE" "$TMP"' EXIT
 mkdir -p "${ARCHIVE}/daily"
+rm -f "$TMP"
 
-set -- mongodump --host="$MONGO_HOST" --port="$MONGO_PORT" --archive="$DEST" --gzip
+set -- mongodump --host="$MONGO_HOST" --port="$MONGO_PORT" --archive="$TMP" --gzip
 
 if [ -n "$MONGO_USER" ]; then
     # Write credentials to a temp config file rather than the command line,
@@ -33,7 +39,6 @@ if [ -n "$MONGO_USER" ]; then
     printf 'authenticationDatabase: %s\nusername: %s\npassword: %s\n' \
         "$MONGO_AUTH_DB" "$MONGO_USER" "$MONGO_PASSWORD" > "$CONFIG_FILE"
     chmod 600 "$CONFIG_FILE"
-    trap 'rm -f "$CONFIG_FILE"' EXIT
     set -- "$@" --config="$CONFIG_FILE"
 fi
 
@@ -45,5 +50,6 @@ else
 fi
 
 "$@"
+mv "$TMP" "$DEST"
 
 /usr/local/bin/retention.sh "$DEST"

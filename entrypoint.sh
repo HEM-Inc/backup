@@ -11,10 +11,14 @@ case "$SCHEDULE" in
         exit 1 ;;
 esac
 
-# Ensure archive dirs exist and are owned by the backup user before dropping privileges
+# Who runs the jobs. "backup" (unprivileged) unless the files to back up are private to another user.
+RUN_AS="${BACKUP_USER:-backup}"
+id "$RUN_AS" >/dev/null 2>&1 || { printf 'ERROR: BACKUP_USER "%s" does not exist in this image (use backup or root)\n' "$RUN_AS" >&2; exit 1; }
+
+# Ensure archive dirs exist and are owned by that user before dropping privileges
 ARCHIVE="${BACKUP_ARCHIVE:-/archive}"
 mkdir -p "${ARCHIVE}/daily" "${ARCHIVE}/weekly" "${ARCHIVE}/monthly"
-chown -R backup:backup "${ARCHIVE}"
+chown -R "$RUN_AS:" "${ARCHIVE}"
 
 # Fresh file every start: a fixed path left over from a previous run (restart
 # keeps the container's writable layer) is owned by backup after the chown
@@ -35,6 +39,6 @@ if [ -n "${DRILL_SCHEDULE:-}" ]; then
     printf '%s /usr/local/bin/drill.sh\n' "$DRILL_SCHEDULE" >> "$CRONTAB_FILE"
 fi
 
-chown backup:backup "$CRONTAB_FILE"
+chown "$RUN_AS:" "$CRONTAB_FILE"
 
-exec gosu backup supercronic "$CRONTAB_FILE"
+exec gosu "$RUN_AS" supercronic "$CRONTAB_FILE"

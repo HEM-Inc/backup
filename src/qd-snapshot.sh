@@ -24,7 +24,8 @@ PREFIX="${BACKUP_PREFIX:-qdrant}"
 KEEP_DAILY="${BACKUP_KEEP_DAILY:-7}"
 
 COLLECTIONS_FILE=$(mktemp)
-trap 'rm -f "$COLLECTIONS_FILE"' EXIT
+TMP=
+trap 'rm -f "$COLLECTIONS_FILE" "$TMP"' EXIT
 
 curl -sf "${QDRANT_URL}/collections" | jq -r '.result.collections[].name' > "$COLLECTIONS_FILE"
 [ -s "$COLLECTIONS_FILE" ] || { echo "ERROR: No collections found (or could not list collections)"; exit 1; }
@@ -51,12 +52,16 @@ while IFS= read -r COLLECTION; do
 
     COLL_PREFIX="${PREFIX}_${COLLECTION}"
     DEST="${ARCHIVE}/daily/${COLL_PREFIX}_$(date +%Y%m%d).snapshot"
+    # Hidden name until complete, so a failed download never looks like a backup.
+    TMP="${ARCHIVE}/daily/.${COLL_PREFIX}.partial"
     mkdir -p "${ARCHIVE}/daily"
+    rm -f "$TMP"
     # Download over HTTP rather than cp from the shared snapshots mount: Qdrant
     # creates the file (and its collection-named subdirectory) as its own
     # container user, which the unprivileged backup user can't read directly.
-    curl -sf -o "$DEST" "${QDRANT_URL}/collections/${COLLECTION}/snapshots/${SNAP_NAME}" \
-        || { echo "ERROR: Failed to download snapshot ${SNAP_NAME}"; rm -f "$DEST"; exit 1; }
+    curl -sf -o "$TMP" "${QDRANT_URL}/collections/${COLLECTION}/snapshots/${SNAP_NAME}" \
+        || { echo "ERROR: Failed to download snapshot ${SNAP_NAME}"; exit 1; }
+    mv "$TMP" "$DEST"
     echo "Archived to: ${DEST}"
 
     # Shared tiered retention (weekly / monthly promotion + daily pruning), scoped per collection

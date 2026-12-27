@@ -11,8 +11,22 @@ PREFIX="${BACKUP_PREFIX:-backup}"
 
 DEST="${ARCHIVE}/daily/${PREFIX}_$(date +%Y%m%d).tar.gz"
 
+# Written under a hidden name and renamed only on success, so a failed run never leaves a file that looks
+# like a backup, and never replaces an earlier good one from the same day.
+TMP="${ARCHIVE}/daily/.${PREFIX}.partial"
+trap 'rm -f "$TMP"' EXIT
 mkdir -p "${ARCHIVE}/daily"
+rm -f "$TMP"
 echo "Backing up ${SOURCE} to ${DEST}..."
-tar -czf "$DEST" -C "${SOURCE}" .
+# GNU tar: 1 = a file changed while it was read (normal on a live volume), 2 = something could not be read.
+rc=0
+tar -czf "$TMP" -C "${SOURCE}" . || rc=$?
+if [ "$rc" -gt 1 ]; then
+    printf 'ERROR: %s was not fully read as user %s (uid %s), so no backup was written. If its files are private to another user, set BACKUP_USER=root\n' \
+        "$SOURCE" "$(id -un)" "$(id -u)" >&2
+    exit "$rc"
+fi
+[ "$rc" -eq 0 ] || echo "WARNING: some files changed while they were being read; the backup was kept"
+mv "$TMP" "$DEST"
 
 /usr/local/bin/retention.sh "$DEST"
