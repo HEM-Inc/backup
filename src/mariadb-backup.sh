@@ -1,5 +1,5 @@
-#!/bin/sh
-set -e
+#!/bin/bash
+set -eo pipefail  # a failed dump must not be hidden by a successful gzip
 # MariaDB/MySQL backup via mariadb-dump — waits for the database to be ready,
 # dumps and compresses to the daily archive, then applies tiered retention.
 #
@@ -31,7 +31,10 @@ printf '[client]\nhost=%s\nport=%s\nuser=%s\npassword=%s\nssl=0\n' \
     "$MARIADB_HOST" "$MARIADB_PORT" "$MARIADB_USER" "$MARIADB_PASSWORD" \
     > "$CNF_FILE"
 chmod 600 "$CNF_FILE"
-trap 'rm -f "$CNF_FILE"' EXIT
+# Written under a hidden name and renamed only on success, so a failed run never leaves a file that looks
+# like a backup, and never replaces an earlier good one from the same day.
+TMP="${ARCHIVE}/daily/.${PREFIX}.partial"
+trap 'rm -f "$CNF_FILE" "$TMP"' EXIT
 
 echo "Waiting for mariadb at ${MARIADB_HOST}:${MARIADB_PORT}..."
 until mariadb-admin --defaults-extra-file="$CNF_FILE" ping --silent 2>/dev/null; do
@@ -40,17 +43,19 @@ done
 
 DEST="${ARCHIVE}/daily/${PREFIX}_$(date +%Y%m%d).sql.gz"
 mkdir -p "${ARCHIVE}/daily"
+rm -f "$TMP"
 
 if [ -n "$MARIADB_DB" ]; then
     echo "Dumping database ${MARIADB_DB} to ${DEST}..."
     mariadb-dump --defaults-extra-file="$CNF_FILE" \
         --single-transaction --add-drop-table \
-        "$MARIADB_DB" | gzip > "$DEST"
+        "$MARIADB_DB" | gzip > "$TMP"
 else
     echo "Dumping all databases to ${DEST}..."
     mariadb-dump --defaults-extra-file="$CNF_FILE" \
         --single-transaction --add-drop-table \
-        --all-databases | gzip > "$DEST"
+        --all-databases | gzip > "$TMP"
 fi
+mv "$TMP" "$DEST"
 
 /usr/local/bin/retention.sh "$DEST"

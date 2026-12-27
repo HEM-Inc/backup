@@ -6,7 +6,7 @@ A single Docker/Podman image providing six backup strategies. Pull once, reuse a
 
 Published to GHCR as [`ghcr.io/hem-inc/backup`](https://github.com/HEM-Inc/backup/pkgs/container/backup). See [Versioning](#versioning) for tags.
 
-Runs as a non-root `backup` user via [supercronic](https://github.com/aptible/supercronic). All job output (including pruning activity) appears in `docker compose logs` / `podman compose logs`.
+Runs as a non-root `backup` user (see [`BACKUP_USER`](#files-private-to-another-user) for the exception) via [supercronic](https://github.com/aptible/supercronic). All job output (including pruning activity) appears in `docker compose logs` / `podman compose logs`.
 
 ## Image contents
 
@@ -16,8 +16,8 @@ that never enters the image (see [scripts/README.md](scripts/README.md)).
 
 | File | Purpose |
 |---|---|
-| `Dockerfile` | Ubuntu 26.04 LTS + curl + jq + postgresql-client + mariadb-client + `mongodump`/`mongorestore` (copied from the official `mongo:8.0` image) + supercronic; drops to non-root via gosu |
-| `entrypoint.sh` | Writes crontab from `BACKUP_SCHEDULE` (and `DRILL_SCHEDULE`, if set), chowns archive dirs, execs supercronic as the `backup` user |
+| `Dockerfile` | Ubuntu 26.04 LTS + curl + jq + postgresql-client + mariadb-client + `mongodump`/`mongorestore` (copied from the official `mongo:8.0` image) + supercronic; drops to `BACKUP_USER` via gosu |
+| `entrypoint.sh` | Writes crontab from `BACKUP_SCHEDULE` (and `DRILL_SCHEDULE`, if set), chowns archive dirs, execs supercronic as `BACKUP_USER` |
 | `src/backup.sh` | Dispatcher — reads `BACKUP_MODE` and calls the appropriate script |
 | `src/qd-snapshot.sh` | Qdrant API-based backup — per-collection snapshot via REST API |
 | `src/tar-backup.sh` | Generic volume backup — tars a mounted volume to an archive directory |
@@ -51,6 +51,7 @@ These apply to all modes:
 |---|---|---|
 | `BACKUP_MODE` | `tar` | `qdrant`, `tar`, `postgres`, `mariadb`, `surreal`, or `mongo` |
 | `BACKUP_SCHEDULE` | *(required)* | Cron expression, e.g. `0 3 * * *` |
+| `BACKUP_USER` | `backup` | User the jobs run as: `backup` or `root`. See [Files private to another user](#files-private-to-another-user) |
 | `BACKUP_PREFIX` | `backup` | Filename prefix |
 | `BACKUP_ARCHIVE` | `/archive` | Path inside the container to write archives |
 | `BACKUP_KEEP_DAILY` | `7` | Number of daily backups to keep |
@@ -87,6 +88,23 @@ volumes:
 | Env var | Default | Description |
 |---|---|---|
 | `BACKUP_SOURCE` | `/data` | Path inside the container to back up |
+
+#### Files private to another user
+
+The unprivileged `backup` user can only archive files it can read. Some services keep theirs private: Caddy's certificates and keys (`0600`, root) and Grafana's `grafana.db` (`0640`) are two. The backup then fails with `Permission denied`. Set `BACKUP_USER=root` for those, and mount the volume read-only:
+
+```yaml
+environment:
+  BACKUP_MODE: tar
+  BACKUP_USER: root
+volumes:
+  - caddy-data:/data:ro
+  - ./backups/caddy:/archive
+cap_drop: [ALL]          # optional: keep only what this needs
+cap_add: [CHOWN, DAC_OVERRIDE, SETGID, SETUID]
+```
+
+A file that changes while it is read (normal on a live volume) is logged as a warning and the backup is kept.
 
 ### `BACKUP_MODE=postgres`
 
@@ -136,6 +154,12 @@ Produces a logical SurrealQL dump via `GET /export` — the same mechanism as Su
 | `MONGO_DB` | *(unset)* | Database name; if unset, dumps all databases |
 
 Produces a single gzip-compressed archive via `mongodump --archive --gzip` (extension `.archive.gz`), restorable with `mongorestore --archive --gzip`. The script waits for the port to accept connections (`nc -z`) before dumping — `mongosh` isn't bundled in this image (it's ~190MB, not needed for a headless dump/restore), so readiness is checked at the TCP level rather than with a real ping. When `MONGO_USER` is set, credentials are written to a temp YAML `--config` file rather than passed on the command line — same reasoning as `mariadb-backup.sh`'s `--defaults-extra-file`.
+
+## Failed and manual runs
+
+A backup is written under a hidden name (`daily/.<prefix>.partial`) and gets its real name only when it is complete. A failed run exits non-zero, leaves no archive behind, and does not touch an earlier one from the same day.
+
+To run a backup now: `docker exec <container> /usr/local/bin/backup.sh`. It switches to `BACKUP_USER` first, so it does exactly what the scheduled run does.
 
 ## Archive structure
 

@@ -21,7 +21,7 @@ cleanup() {
     echo "--- cleaning up ---"
     $COMPOSE down -v --remove-orphans >/dev/null 2>&1 || true
     docker rm -f functest-pg-restore functest-mariadb-restore functest-mongo-restore \
-        functest-qdrant-restore >/dev/null 2>&1 || true
+        functest-qdrant-restore functest-sched >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 
@@ -116,6 +116,41 @@ $COMPOSE exec -T backup sh -c "
 "
 RESULT=$($COMPOSE exec -T backup sh -c 'curl -fsS http://functest-qdrant-restore:6333/collections/canary | jq -r .result.points_count' | tr -d '\r')
 [ "$RESULT" = "1" ] && echo "PASS: qdrant restore verified" || { echo "FAIL: qdrant restore returned '$RESULT'"; FAIL=1; }
+
+# --- failure behaviour ---
+check() { if [ "$2" = "$3" ]; then echo "PASS: $1"; else echo "FAIL: $1 (expected '$3', got '$2')"; FAIL=1; fi; }
+in_backup() { $COMPOSE exec -T "$@" | tr -d '\r'; }
+count_archives() { in_backup backup sh -c "find /archive/daily -name '*$1*' | wc -l"; }
+
+echo "--- a file the backup user cannot read ---"
+$COMPOSE exec -T backup sh -c 'mkdir -p /private && echo key > /private/key.pem && chmod 600 /private/key.pem'
+# As root, the way an operator would with docker exec: it must behave like the schedule, not hide the problem.
+if $COMPOSE exec -T -e BACKUP_MODE=tar -e BACKUP_SOURCE=/private -e BACKUP_PREFIX=private backup /usr/local/bin/backup.sh; then rc=ok; else rc=failed; fi
+check "unreadable file fails the backup" "$rc" failed
+check "and leaves no archive behind" "$(count_archives private)" 0
+$COMPOSE exec -T -e BACKUP_USER=root -e BACKUP_MODE=tar -e BACKUP_SOURCE=/private -e BACKUP_PREFIX=private backup /usr/local/bin/backup.sh || true
+check "BACKUP_USER=root archives it" "$(in_backup backup sh -c 'tar -xzOf /archive/daily/private_*.tar.gz ./key.pem')" key
+
+echo "--- a failed dump keeps the earlier backup ---"
+SUM_BEFORE=$(in_backup backup sh -c "sha256sum '$PG_FILE' | cut -c1-64")
+if $COMPOSE exec -T -e BACKUP_MODE=postgres -e POSTGRES_HOST=postgres -e POSTGRES_USER=testuser -e POSTGRES_PASSWORD=testpass \
+    -e POSTGRES_DB=no_such_db -e BACKUP_PREFIX=pgtest backup /usr/local/bin/backup.sh; then rc=ok; else rc=failed; fi
+check "failed postgres dump is reported" "$rc" failed
+check "earlier postgres backup is untouched" "$(in_backup backup sh -c "sha256sum '$PG_FILE' | cut -c1-64")" "$SUM_BEFORE"
+if $COMPOSE exec -T -e BACKUP_MODE=mariadb -e MARIADB_HOST=mariadb -e MARIADB_USER=testuser -e MARIADB_PASSWORD=testpass \
+    -e MARIADB_DB=no_such_db -e BACKUP_PREFIX=mariadbbad backup /usr/local/bin/backup.sh; then rc=ok; else rc=failed; fi
+check "failed mariadb dump is reported" "$rc" failed
+check "no partial files are left" "$(in_backup backup sh -c "find /archive -name '*.partial' | wc -l")" 0
+check "failed mariadb dump leaves no archive" "$(count_archives mariadbbad)" 0
+
+echo "--- the real entrypoint, on a schedule ---"
+for user in backup root; do
+    docker run -d --name functest-sched --tmpfs /data -e BACKUP_USER=$user -e BACKUP_MODE=tar -e BACKUP_PREFIX=sched \
+        -e 'BACKUP_SCHEDULE=*/2 * * * * * *' "${PROJECT}-backup" >/dev/null
+    timeout 30 sh -c 'until docker exec functest-sched sh -c "ls /archive/daily/sched_*.tar.gz" >/dev/null 2>&1; do sleep 1; done' || true
+    check "scheduled backup runs as $user" "$(docker exec functest-sched sh -c 'stat -c %U /archive/daily/sched_*.tar.gz' 2>/dev/null)" "$user"
+    docker rm -f functest-sched >/dev/null
+done
 
 echo "--- drill.sh sanity check ---"
 for p in pgtest tartest qdranttest; do

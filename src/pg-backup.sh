@@ -1,5 +1,5 @@
-#!/bin/sh
-set -e
+#!/bin/bash
+set -eo pipefail  # a failed dump must not be hidden by a successful gzip
 # Postgres backup via pg_dump — waits for the database to be ready,
 # dumps and compresses to the daily archive, then applies tiered retention.
 
@@ -17,7 +17,10 @@ printf '%s:%s:%s:%s:%s\n' \
     > "$PGPASSFILE"
 chmod 600 "$PGPASSFILE"
 export PGPASSFILE
-trap 'rm -f "$PGPASSFILE"' EXIT
+# Written under a hidden name and renamed only on success, so a failed run never leaves a file that looks
+# like a backup, and never replaces an earlier good one from the same day.
+TMP="${ARCHIVE}/daily/.${PREFIX}.partial"
+trap 'rm -f "$PGPASSFILE" "$TMP"' EXIT
 
 echo "Waiting for postgres at ${POSTGRES_HOST}:${POSTGRES_PORT}..."
 until pg_isready -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -q; do
@@ -27,8 +30,10 @@ done
 DEST="${ARCHIVE}/daily/${PREFIX}_$(date +%Y%m%d).sql.gz"
 
 mkdir -p "${ARCHIVE}/daily"
+rm -f "$TMP"
 echo "Dumping ${POSTGRES_DB} to ${DEST}..."
 pg_dump -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
-    | gzip > "$DEST"
+    | gzip > "$TMP"
+mv "$TMP" "$DEST"
 
 /usr/local/bin/retention.sh "$DEST"
